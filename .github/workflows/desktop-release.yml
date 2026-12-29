@@ -135,7 +135,7 @@ jobs:
               [ -f "$f" ] || continue
               rm -f "$f"
               bash desktop/scripts/retry-network-step.sh curl -fsSL --retry 3 \
-                "https://www.7-zip.org/a/7z-linux-arm64.tar.xz" -o "$RUNNER_TEMP/7z-linux-arm64.tar.xz"
+                "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-arm64.tar.xz" -o "$RUNNER_TEMP/7z-linux-arm64.tar.xz"
               mkdir -p "$RUNNER_TEMP/7z-linux-arm64"
               tar -xJf "$RUNNER_TEMP/7z-linux-arm64.tar.xz" -C "$RUNNER_TEMP/7z-linux-arm64"
               # 7zz is the plain CLI (7za is a symlink to it); smzip is the

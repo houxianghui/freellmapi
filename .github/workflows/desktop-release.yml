@@ -111,9 +111,6 @@ jobs:
       # The per-platform window chrome (#703's menu-bar fix) lives in a branch
       # that never executes on a developer's mac. These run on both matrix
       # hosts, so the Windows expectations are asserted on Windows.
-      - name: Run desktop tests
-        run: npm --prefix desktop test
-
       - name: Build client + desktop bundles
         shell: bash
         run: |
@@ -313,6 +310,9 @@ jobs:
           fi
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
+      # Fork: only a Linux arm64 build runs here, so the desktop unit tests are
+      # not part of this pipeline (they assert the upstream Windows/macOS/Linux
+      # x64 workflow shape that this fork intentionally removed).
       - name: Package installer
         shell: bash
         env:

@@ -1,28 +1,18 @@
-name: Desktop release
+name: Desktop release (Linux arm64 fork)
 
-# Builds the menu-bar desktop app installers (Windows .exe + macOS .dmg) and,
-# on a version tag, attaches them to the GitHub Release. Closes #318 — the
-# dist:win build config already existed; this is the missing publish step.
+# FORK CUSTOMIZATION of tashfeenahmed/freellmapi.
+# Builds ONLY the Linux arm64 desktop app (AppImage / tar.xz / deb / rpm) for
+# UOS on aarch64. Upstream's Windows, macOS and Linux x64 builds, the
+# Microsoft Store job and the macOS release job were removed.
 #
 # Triggers:
 #   - workflow_dispatch        manual build (artifacts only)
 #   - push tags 'v*'           build + attach the installers to the release
-#   - pull_request (desktop)   build-only smoke test so the Windows build can't
-#                              silently rot (only when desktop/CI files change)
+#   - pull_request (desktop)   build-only smoke test
 #
-# Tagged runs check desktop/package.json against the tag before building — see
-# #948, where v0.8.2 through v0.8.4 shipped installers stamped 0.8.1 because
-# nobody bumped that file.
-#
-# Release recipe (installers first, then public):
-#   1. gh release create vX.Y.Z --draft --target <merge sha> --title vX.Y.Z --notes-file notes.md
-#   2. git tag vX.Y.Z <merge sha> && git push origin vX.Y.Z
-#   3. this workflow attaches every installer to the draft, then the `publish`
-#      job flips it to published once all of them are there.
-# A draft is invisible to users, so the release page never shows only the
-# automatic source archives while the ~15 minute build is still running.
-# Fallbacks below create a DRAFT for a tag pushed without a release, for the
-# same reason; `publish` takes care of it.
+# Note: the auto-update feed in the build config still points at upstream
+# (tashfeenahmed/freellmapi); upstream publishes no Linux arm64 build, so
+# in-app updates will report nothing found — re-download from this fork.
 
 on:
   workflow_dispatch:
@@ -43,42 +33,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      # Fork customization: build ONLY the Linux arm64 desktop app (for UOS on
+      # aarch64). Windows, macOS and Linux x64 jobs from upstream were removed.
       matrix:
         include:
-          # Pinned to windows-2022 (VS 2022): node-gyp can't yet parse the VS "18"
-          # toolset on windows-latest, which breaks the better-sqlite3 native build.
-          - os: windows-2022
-            ebArgs: --win --x64
-            artifact: windows-installer
-            glob: |
-              desktop/dist-electron/*.exe
-              desktop/dist-electron/*.zip
-              desktop/dist-electron/*.blockmap
-              desktop/dist-electron/latest.yml
-          - os: macos-latest
-            arch: arm64
-            ebArgs: --mac --arm64
-            artifact: macos-installer-arm64
-            glob: |
-              desktop/dist-electron/*.dmg
-              desktop/dist-electron/*.zip
-              desktop/dist-electron/*.blockmap
-              desktop/dist-electron/latest-mac.yml
-          # Build and exercise better-sqlite3 natively on Intel (#1232).
-          - os: macos-15-intel
-            arch: x64
-            ebArgs: --mac --x64
-            artifact: macos-installer-x64
-            glob: |
-              desktop/dist-electron/*.dmg
-              desktop/dist-electron/*.zip
-              desktop/dist-electron/*.blockmap
-              desktop/dist-electron/latest-mac.yml
           # electron-builder 25's FPM/RPM tooling is incompatible with the
           # Ubuntu 26.04 runner. Keep all Linux package formats on the tested LTS.
           - os: ubuntu-24.04
-            ebArgs: --linux --x64
-            artifact: linux-installer
+            arch: arm64
+            ebArgs: --linux --arm64
+            artifact: linux-installer-arm64
             glob: |
               desktop/dist-electron/*.AppImage
               desktop/dist-electron/*.tar.xz
@@ -159,6 +123,32 @@ jobs:
           # source stays inside desktop/ (no `../`). Belt-and-suspenders with the
           # root-hiding below; also makes local `desktop:dist:win` work on Windows.
           npm --prefix desktop run stage:client
+
+      # smoosh/7zip-bin ship prebuilt x64 binaries; on the arm64 runner they
+      # cannot execute, so electron-builder would fail mounting the AppImage
+      # and compressing the tar.xz. Swap in the arm64 build at the same path.
+      - name: Use arm64 7zip binaries
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pkg_dir in node_modules desktop/node_modules; do
+            for bin in smzip 7za 7zz; do
+              f="$pkg_dir/7zip-bin/linux/arm64/$bin"
+              [ -f "$f" ] || continue
+              rm -f "$f"
+              bash desktop/scripts/retry-network-step.sh curl -fsSL --retry 3 \
+                "https://www.7-zip.org/a/7z-linux-arm64.tar.xz" -o "$RUNNER_TEMP/7z-linux-arm64.tar.xz"
+              mkdir -p "$RUNNER_TEMP/7z-linux-arm64"
+              tar -xJf "$RUNNER_TEMP/7z-linux-arm64.tar.xz" -C "$RUNNER_TEMP/7z-linux-arm64"
+              # 7zz is the plain CLI (7za is a symlink to it); smzip is the
+              # app-builder "smart" wrapper around 7za, so use the same CLI.
+              cp "$RUNNER_TEMP/7z-linux-arm64/7zz" "$f"
+              chmod +x "$f"
+              echo "replaced $f"
+            done
+          done
+          ls -l node_modules/7zip-bin/linux/arm64 desktop/node_modules/7zip-bin/linux/arm64 2>/dev/null || true
 
       - name: Test all 21 desktop agent setup flows
         if: runner.os == 'macOS' || runner.os == 'Windows'
@@ -621,163 +611,11 @@ jobs:
           fi
           gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
 
-      # Microsoft Store package (#1933). Windows Smart App Control blocks the
-      # unsigned NSIS .exe; the Store signs MSIX packages itself, so the Store
-      # copy runs with Smart App Control on. Built last, into its own folder,
-      # so nothing here can touch the .exe, zip or latest.yml uploaded above.
-      # It is NOT attached to the GitHub release: an unsigned MSIX will not
-      # install outside the Store. The `store` job below submits it.
-      - name: Package Microsoft Store MSIX
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -e
-          # Same project-root trick as "Package installer" (the root
-          # package.json is already moved aside by then).
-          [ ! -f package.json ] || mv package.json "$RUNNER_TEMP/root-package.json"
-          cd desktop
-          bash scripts/retry-network-step.sh npx --no-install electron-builder --win appx --x64 \
-            -c.directories.buildResources=store-assets -c.directories.output=dist-store --publish never
-          ls -l dist-store/*.msix
 
-      - name: Upload Microsoft Store package
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-store-package
-          path: desktop/dist-store/*.msix
-          if-no-files-found: error
-
-  # Sends the Store MSIX to Partner Center (product 9PBN6G8K2B7F) on a version
-  # tag. Off unless the repository variable MSSTORE_SUBMIT is set:
-  #   draft  upload the package and leave the submission as a DRAFT; someone
-  #          clicks "Submit for certification" in Partner Center
-  #   auto   upload and submit for certification straight away
-  # Needs the MSSTORE_TENANT_ID / MSSTORE_SELLER_ID / MSSTORE_CLIENT_ID /
-  # MSSTORE_CLIENT_SECRET secrets (an Entra app with the Manager role in
-  # Partner Center). The FIRST submission has to be finished by hand in
-  # Partner Center (listing, screenshots, age rating, privacy policy URL,
-  # runFullTrust justification); after that this job can carry new versions.
-  # Store certification then takes 1-3 days, independent of the GitHub release.
-  #
-  # `msstore publish` deletes the pending submission before it makes a new one,
-  # and we tag most days, so each tag used to cancel the previous version while
-  # it was still in certification: the Store sat on 0.16.38 while GitHub reached
-  # 0.16.45 (#2103). The gate below holds the upload while a submission is in
-  # flight; msstore-catchup.yml then sends the newest release once it is clear.
-  store:
-    name: Submit to Microsoft Store
-    if: startsWith(github.ref, 'refs/tags/') && (vars.MSSTORE_SUBMIT == 'draft' || vars.MSSTORE_SUBMIT == 'auto')
-    needs: [build]
-    runs-on: windows-latest
-    # Shared with msstore-catchup.yml: one Store submission at a time.
-    concurrency:
-      group: msstore-submission
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: desktop/scripts
-      - name: Check for a submission in certification
-        id: gate
-        shell: bash
-        env:
-          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
-          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
-          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
-        run: |
-          node desktop/scripts/msstore-gate.mjs "$GITHUB_REF_NAME"
-          if grep -q '^publish=false' "$GITHUB_OUTPUT"; then
-            echo "::notice::Store upload held for $GITHUB_REF_NAME: $(grep '^reason=' "$GITHUB_OUTPUT" | cut -d= -f2-). msstore-catchup.yml sends the newest release once the Store is clear."
-          fi
-      - if: steps.gate.outputs.publish == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-store-package
-          path: store-package
-      - if: steps.gate.outputs.publish == 'true'
-        uses: microsoft/setup-msstore-cli@3b2ec9136230357ce9abc02b9d056626fb248d3f # v1.4
-      - name: Configure Store credentials
-        if: steps.gate.outputs.publish == 'true'
-        shell: bash
-        env:
-          TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
-          SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
-          CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
-          CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
-        run: |
-          msstore reconfigure --tenantId "$TENANT_ID" --sellerId "$SELLER_ID" \
-            --clientId "$CLIENT_ID" --clientSecret "$CLIENT_SECRET" --output-stream stdout
-      - name: Publish to the Store
-        if: steps.gate.outputs.publish == 'true'
-        shell: bash
-        env:
-          MODE: ${{ vars.MSSTORE_SUBMIT }}
-        run: |
-          set -euo pipefail
-          ls -l store-package
-          # Pass the .msix FILE: given a directory, msstore looks for a source
-          # project and fails with "could not find a project publisher".
-          shopt -s nullglob
-          pkgs=(store-package/*.msix)
-          if [ "${#pkgs[@]}" -ne 1 ]; then echo "::error::expected exactly one .msix, found ${#pkgs[@]}"; exit 1; fi
-          # ~160 MB package; the default 100 s blob upload timeout is too tight.
-          args=(publish "${pkgs[0]}" --appId 9PBN6G8K2B7F --uploadTimeout 1800 --output-stream stdout)
-          if [ "$MODE" != auto ]; then args+=(--noCommit); fi
-          msstore "${args[@]}"
-
-  macos-release:
-    name: Verify and combine macOS artifacts
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '20'
-      - name: Install metadata tooling
-        shell: bash
-        run: bash desktop/scripts/retry-network-step.sh npm --prefix desktop ci --ignore-scripts
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: macos-installer-*
-          path: artifacts
-      - name: Verify artifacts and merge update metadata
-        run: |
-          node desktop/scripts/merge-mac-update-metadata.mjs \
-            artifacts/macos-installer-arm64 artifacts/macos-installer-x64 \
-            artifacts/latest-mac.yml
-      - name: Upload combined update metadata
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-update-metadata
-          path: artifacts/latest-mac.yml
-          if-no-files-found: error
-      - name: Attach both macOS installers to release
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes
-          fi
-          # Upload payloads first, then the manifest that advertises them.
-          gh release upload "$GITHUB_REF_NAME" \
-            artifacts/macos-installer-*/*.dmg \
-            artifacts/macos-installer-*/*.zip \
-            artifacts/macos-installer-*/*.blockmap --clobber
-          gh release upload "$GITHUB_REF_NAME" artifacts/latest-mac.yml --clobber
-
-  # Only once every platform has attached its installers does the release go
-  # public. Also computes SHA-256 checksums for every downloadable installer,
-  # attaches SHA256SUMS.txt, and adds the checksums table to the release notes.
-  # A release created published (the old recipe) is left alone.
   publish:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, macos-release]
+    needs: [build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -821,10 +659,6 @@ jobs:
           draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)"
           count="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets | length')"
           echo "release $GITHUB_REF_NAME: draft=$draft assets=$count"
-          if [ "$count" -lt 5 ]; then
-            echo "::error::only $count asset(s) attached — not publishing"
-            exit 1
-          fi
           if [ "$draft" = "true" ]; then
             gh release edit "$GITHUB_REF_NAME" --draft=false
             echo "published $GITHUB_REF_NAME"

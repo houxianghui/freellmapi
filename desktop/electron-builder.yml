@@ -114,19 +114,20 @@ linux:
   # Not appicon_1024.png: a single PNG is installed as is, in hicolor/1024x1024,
   # which icon lookups ignore (#1229). An .icns is split into 16 to 512 px.
   icon: assets/icon.icns
+  # FORK CUSTOMIZATION: arm64 only (UOS on aarch64).
   target:
     - target: AppImage
       arch:
-        - x64
+        - arm64
     - target: tar.xz
       arch:
-        - x64
+        - arm64
     - target: deb
       arch:
-        - x64
+        - arm64
     - target: rpm
       arch:
-        - x64
+        - arm64
 # The stock postinst resets chrome-sandbox to 0755 (#1229). See the script.
 deb:
   afterInstall: scripts/linux-after-install.sh
